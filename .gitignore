@@ -1,0 +1,35 @@
+# Secrets and local configuration. Never commit real values.
+.env
+.env.*
+!.env.example
+
+# Personal agent instructions and local agent settings
+CLAUDE.local.md
+.claude/settings.local.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Terraform: state and variable files can contain secrets
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
