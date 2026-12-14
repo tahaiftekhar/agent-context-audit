@@ -1,0 +1,61 @@
+"""Settings, read from environment variables (and a local `.env` file if present)."""
+
+from functools import lru_cache
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
+
+
+class Settings(BaseSettings):
+    # Field `github_token` is read from the variable GITHUB_TOKEN, and so on.
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Either one URL, or the separate parts (how the AWS deployment passes them,
+    # so the password can come from a secret store on its own).
+    database_url: str | None = None
+    db_host: str | None = None
+    db_port: int = 5432
+    db_name: str = "aca"
+    db_user: str = "aca"
+    db_password: SecretStr | None = None
+
+    # SecretStr prints as '**********' if it is ever logged or put in an error.
+    github_token: SecretStr | None = None
+    github_api_url: str = "https://api.github.com"
+    github_raw_url: str = "https://raw.githubusercontent.com"
+    github_timeout_seconds: float = 10.0
+
+    max_instruction_files: int = 200
+    max_file_bytes: int = 256 * 1024
+    max_total_bytes: int = 2 * 1024 * 1024
+
+    token_estimator: str = "tiktoken"  # or "chars"
+
+    job_timeout_seconds: float = 120.0
+    worker_poll_seconds: float = 1.0
+    report_reuse_minutes: int = 10
+    report_ttl_days: int = 90
+
+    log_level: str = "INFO"
+
+    def resolved_database_url(self) -> str | URL:
+        if self.database_url:
+            return self.database_url
+        if self.db_host and self.db_password:
+            # URL.create escapes special characters in the password correctly.
+            return URL.create(
+                "postgresql+psycopg",
+                username=self.db_user,
+                password=self.db_password.get_secret_value(),
+                host=self.db_host,
+                port=self.db_port,
+                database=self.db_name,
+            )
+        raise RuntimeError("Set DATABASE_URL, or DB_HOST and DB_PASSWORD.")
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Build the settings once and reuse them."""
+    return Settings()

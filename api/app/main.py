@@ -1,0 +1,143 @@
+"""The HTTP API.
+
+Endpoints are plain `def` functions. FastAPI runs those in a thread pool, so
+ordinary blocking code (a database query) is fine here and nothing needs
+`async`/`await`.
+"""
+
+import secrets
+from datetime import timedelta
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Path, Response
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from app.analysis.tokens import CharEstimator, TiktokenEstimator
+from app.config import Settings, get_settings
+from app.db import get_session
+from app.errors import AppError, install_error_handlers
+from app.github.validation import InvalidRepo, parse_repo_input
+from app.jobs import queue
+from app.logging_setup import configure_logging
+from app.models import Report, ReportFile, utcnow
+from app.schemas import CreateReportRequest, FileContentOut, FileOut, ReportOut
+
+NOT_COUNTED = [
+    "Your personal files, such as ~/.claude/CLAUDE.md, user-level rules, and ~/.codex/AGENTS.md.",
+    "An organisation's managed instructions.",
+    "Claude Code auto memory (the first 200 lines or 25 KB of MEMORY.md).",
+    "The agent's own system prompt and tool definitions.",
+]
+
+# Annotated[...] bundles a type with how FastAPI should supply it. These aliases
+# keep the endpoint signatures short.
+SessionDep = Annotated[Session, Depends(get_session)]
+SettingsDep = Annotated[Settings, Depends(get_settings)]
+Slug = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{8,32}$")]
+
+app = FastAPI(title="agent-context-audit", docs_url="/api/docs", openapi_url="/api/openapi.json")
+install_error_handlers(app)
+configure_logging(get_settings().log_level)
+
+
+def estimator_name(settings: Settings) -> str:
+    return TiktokenEstimator.name if settings.token_estimator == "tiktoken" else CharEstimator.name
+
+
+def load_report(session: Session, slug: str) -> Report:
+    report = session.scalars(select(Report).where(Report.slug == slug)).first()
+    if report is None:
+        raise AppError(404, "report_not_found", "No report with that link exists.")
+    return report
+
+
+def to_report_out(report: Report) -> ReportOut:
+    result = report.result or {}
+    error = None
+    if report.status == "failed":
+        error = {"code": report.error_code or "failed", "message": report.error_message or ""}
+    return ReportOut(
+        slug=report.slug,
+        status=report.status,
+        owner=report.owner,
+        repo=report.repo,
+        ref=report.ref,
+        commit_sha=report.commit_sha,
+        estimator=report.estimator,
+        analysis_version=report.analysis_version,
+        created_at=report.created_at,
+        completed_at=report.completed_at,
+        error=error,
+        summary=result.get("summary"),
+        folders=result.get("folders"),
+        findings=result.get("findings"),
+        files=[FileOut.model_validate(f) for f in report.files],
+        not_counted=NOT_COUNTED,
+    )
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def readyz(session: SessionDep) -> dict:
+    session.execute(text("SELECT 1"))
+    return {"status": "ok"}
+
+
+@app.post("/api/reports", status_code=202)
+def create_report(
+    body: CreateReportRequest, response: Response, session: SessionDep, settings: SettingsDep
+) -> ReportOut:
+    try:
+        ref = parse_repo_input(body.repo)
+    except InvalidRepo as error:
+        raise AppError(400, "invalid_repo", str(error)) from error
+
+    # Asking for the same repository again within a few minutes returns the
+    # report that already exists. It saves GitHub quota and work.
+    recent = session.scalars(
+        select(Report)
+        .where(
+            Report.repo_key == ref.key,
+            Report.status != "failed",
+            Report.created_at >= utcnow() - timedelta(minutes=settings.report_reuse_minutes),
+        )
+        .order_by(Report.created_at.desc())
+        .limit(1)
+    ).first()
+    if recent is not None:
+        response.status_code = 200
+        return to_report_out(recent)
+
+    report = Report(
+        # 9 random bytes become 12 URL-safe characters: unguessable, short to share.
+        slug=secrets.token_urlsafe(9),
+        owner=ref.owner,
+        repo=ref.repo,
+        repo_key=ref.key,
+        estimator=estimator_name(settings),
+    )
+    session.add(report)
+    session.flush()  # sends the INSERT so report.id exists for the job below
+    queue.enqueue(session, report.id)
+    session.commit()  # report and job are saved together, or not at all
+    return to_report_out(report)
+
+
+@app.get("/api/reports/{slug}")
+def get_report(slug: Slug, session: SessionDep) -> ReportOut:
+    return to_report_out(load_report(session, slug))
+
+
+@app.get("/api/reports/{slug}/files/{file_id}")
+def get_report_file(slug: Slug, file_id: int, session: SessionDep) -> FileContentOut:
+    report = load_report(session, slug)
+    file = session.get(ReportFile, file_id)
+    # Checking report_id stops one report's link from reading another report's file.
+    if file is None or file.report_id != report.id:
+        raise AppError(404, "file_not_found", "No such file in this report.")
+    return FileContentOut(id=file.id, path=file.path, content=file.content or "")

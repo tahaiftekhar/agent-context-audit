@@ -17,6 +17,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # Starlette's TestClient (used by FastAPI's) now runs on httpx2.
+    "httpx2",
     "pytest>=9.2",
     "ruff>=0.17",
 ]
@@ -37,3 +39,7 @@ target-version = "py313"
 [tool.ruff.lint]
 # E/F: errors, I: import order, B: likely bugs, UP: modern syntax.
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.isort]
+# The local `alembic/` folder would otherwise make ruff treat the library as our own code.
+known-third-party = ["alembic"]
