@@ -1,0 +1,39 @@
+[project]
+name = "agent-context-audit-api"
+version = "0.1.0"
+description = "API and worker for agent-context-audit"
+requires-python = ">=3.13"
+dependencies = [
+    "alembic>=1.20",
+    "fastapi>=0.168",
+    "httpx>=0.29",
+    "psycopg[binary]>=3.3",
+    "pydantic-settings>=2.16",
+    "pyyaml>=6.0",
+    "sqlalchemy>=2.1",
+    "tiktoken>=0.14",
+    "uvicorn>=0.56",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2",
+    "ruff>=0.17",
+]
+
+[tool.uv]
+# This is an application, not a library: there is nothing to build or install.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets tests write `from app...` without installing the project.
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+# E/F: errors, I: import order, B: likely bugs, UP: modern syntax.
+select = ["E", "F", "I", "B", "UP"]
