@@ -102,6 +102,15 @@ def test_claude_reads_agents_md_only_when_no_claude_md_is_on_the_path():
     assert "agents_md_shadowed" not in codes(result)
 
 
+def test_nested_claude_md_shadows_the_root_agents_md_in_that_folder_only():
+    result = run({"AGENTS.md": "root rules for everyone", "pkg/CLAUDE.md": "pkg only"})
+    assert folder(result, "").claude.source == "agents_md"
+    assert [f.path for f in folder(result, "pkg").claude.files] == ["pkg/CLAUDE.md"]
+    shadowed = next(f for f in result.findings if f.code == "agents_md_shadowed")
+    assert shadowed.paths == ["AGENTS.md"]
+    assert shadowed.detail["folders"] == ["pkg"]
+
+
 def test_agents_md_imported_by_claude_md_is_not_reported_as_shadowed():
     result = run({"AGENTS.md": "shared rules", "CLAUDE.md": "@AGENTS.md\n\nClaude only."})
     assert [f.path for f in folder(result, "").claude.files] == ["CLAUDE.md", "AGENTS.md"]

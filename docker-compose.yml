@@ -1,0 +1,63 @@
+# Local development: `docker compose up --build`, then open http://localhost:8080
+#
+# Every value has a default, so this works without a .env file. To change one
+# (for example to add GITHUB_TOKEN), copy .env.example to .env.
+
+x-api-environment: &api-environment
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aca}:${POSTGRES_PASSWORD:-local-dev-only-change-me}@db:5432/${POSTGRES_DB:-aca}
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  MAX_INSTRUCTION_FILES: ${MAX_INSTRUCTION_FILES:-200}
+  MAX_FILE_BYTES: ${MAX_FILE_BYTES:-262144}
+  MAX_TOTAL_BYTES: ${MAX_TOTAL_BYTES:-2097152}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-aca}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-aca}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aca} -d ${POSTGRES_DB:-aca}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: ./api
+    # Apply migrations, then serve. The worker waits for this to be healthy,
+    # so the tables always exist before anything uses them.
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment: *api-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  worker:
+    build: ./api
+    command: python -m app.jobs.worker
+    environment: *api-environment
+    depends_on:
+      api:
+        condition: service_healthy
+
+  web:
+    build: ./web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+
+volumes:
+  db-data:

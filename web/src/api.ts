@@ -1,0 +1,123 @@
+// Types mirror the JSON the API returns (see api/app/schemas.py).
+
+export type LoadedFile = {
+  path: string;
+  via: "walk" | "rule" | "import";
+  est_tokens: number;
+  chars: number;
+  lines: number;
+};
+
+export type ConditionalRule = { path: string; globs: string[]; est_tokens: number };
+
+export type Folder = {
+  path: string;
+  claude: {
+    source: "claude_md" | "agents_md" | "none";
+    files: LoadedFile[];
+    conditional_rules: ConditionalRule[];
+    est_tokens: number;
+    chars: number;
+    lines: number;
+    conditional_est_tokens: number;
+  };
+  codex: { files: LoadedFile[]; est_tokens: number; total_bytes: number; over_cap: boolean };
+};
+
+export type Severity = "info" | "warning" | "high";
+
+export type Finding = {
+  code: string;
+  severity: Severity;
+  message: string;
+  paths: string[];
+  detail: Record<string, unknown>;
+};
+
+export type ImportRef = { raw: string; target: string | null; status: string };
+
+export type ReportFile = {
+  id: number;
+  path: string;
+  kind: string;
+  size_bytes: number;
+  char_count: number;
+  line_count: number;
+  est_tokens: number;
+  effective_chars: number;
+  effective_est_tokens: number;
+  rule_paths: string[] | null;
+  imports: ImportRef[];
+  symlink_target: string | null;
+};
+
+export type Report = {
+  slug: string;
+  status: "queued" | "running" | "succeeded" | "failed";
+  owner: string;
+  repo: string;
+  ref: string | null;
+  commit_sha: string | null;
+  estimator: string;
+  created_at: string;
+  completed_at: string | null;
+  error: { code: string; message: string } | null;
+  summary: {
+    file_count: number;
+    instruction_file_count: number;
+    total_bytes: number;
+    total_est_tokens: number;
+    heaviest_folder: string | null;
+    heaviest_folder_est_tokens: number;
+    finding_count: number;
+  } | null;
+  folders: Folder[] | null;
+  findings: Finding[] | null;
+  files: ReportFile[];
+  not_counted: string[];
+};
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, init);
+  } catch {
+    throw new ApiError(0, "network_error", "Could not reach the server.");
+  }
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = body?.error;
+    throw new ApiError(
+      response.status,
+      error?.code ?? "http_error",
+      error?.message ?? `Request failed (${response.status}).`,
+    );
+  }
+  return body as T;
+}
+
+export function createReport(repo: string): Promise<Report> {
+  return request<Report>("/api/reports", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo }),
+  });
+}
+
+export function getReport(slug: string): Promise<Report> {
+  return request<Report>(`/api/reports/${encodeURIComponent(slug)}`);
+}
+
+export function getFileContent(slug: string, fileId: number): Promise<{ path: string; content: string }> {
+  return request(`/api/reports/${encodeURIComponent(slug)}/files/${fileId}`);
+}

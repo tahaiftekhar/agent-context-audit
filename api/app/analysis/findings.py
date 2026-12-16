@@ -4,7 +4,7 @@ import hashlib
 import posixpath
 import re
 
-from app.analysis.loading import FolderContext
+from app.analysis.loading import FolderContext, chain
 from app.analysis.markdown import split_sections
 from app.analysis.types import (
     AGENTS_MD,
@@ -204,30 +204,35 @@ def _package_specific_in_root(
 def _agents_md_shadowed(
     files: dict[str, InstructionFile], folders: list[FolderContext]
 ) -> list[Finding]:
-    by_path = {folder.path: folder for folder in folders}
+    """AGENTS.md files that Claude Code skips because a CLAUDE.md is on the path."""
     found = []
     for file in files.values():
         if file.kind != AGENTS_MD or file.scope_dir is None:
             continue
-        folder = by_path.get(file.scope_dir)
-        if folder is None or folder.claude.source != "claude_md":
+        skipped_in = []
+        for folder in folders:
+            if folder.claude.source != "claude_md" or file.scope_dir not in chain(folder.path):
+                continue
+            loaded = {files[f.path].real_path for f in folder.claude.files if f.path in files}
+            if file.real_path not in loaded:  # not imported, and no symlink points to it
+                skipped_in.append(folder.path)
+        if not skipped_in:
             continue
-        loaded = {files[f.path].real_path for f in folder.claude.files if f.path in files}
-        if file.real_path in loaded:
-            continue  # a CLAUDE.md imports it or is a symlink to it
-        # The CLAUDE.md files on the path are what take priority over it.
-        blockers = [f.path for f in folder.claude.files if f.via == "walk"]
+        names = ", ".join(f"`{p or '(root)'}`" for p in skipped_in[:3])
+        more = f" and {len(skipped_in) - 3} more" if len(skipped_in) > 3 else ""
         found.append(
             Finding(
                 code="agents_md_shadowed",
                 severity="warning",
                 message=(
-                    f"Claude Code does not load `{file.path}`. By default it reads AGENTS.md only "
-                    "when there is no CLAUDE.md in the working folder or above it, and no "
-                    "CLAUDE.md on this path imports it. Add `@AGENTS.md` to the CLAUDE.md next "
-                    "to it if both agents should see the same instructions."
+                    f"Claude Code does not load `{file.path}` in {len(skipped_in)} folder(s): "
+                    f"{names}{more}. By default it reads AGENTS.md only when there is no "
+                    "CLAUDE.md in the working folder or above it. Add an `@` import of the "
+                    "AGENTS.md to the CLAUDE.md there if both agents should see the same "
+                    "instructions."
                 ),
-                paths=[file.path, *blockers[:3]],
+                paths=[file.path],
+                detail={"folders": skipped_in},
             )
         )
     return found
