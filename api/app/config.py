@@ -45,6 +45,15 @@ class Settings(BaseSettings):
     llm_max_output_tokens: int = 16000
     llm_max_input_chars: int = 300_000
 
+    # Per-IP limits per hour. 0 turns a limit off.
+    rate_limit_reports_per_hour: int = 20
+    rate_limit_suggestions_per_hour: int = 10
+    rate_limit_salt: SecretStr | None = None
+    # How many of our own proxies sit in front of the API (nginx in compose: 1;
+    # CloudFront and the load balancer on AWS: 2). 0 ignores X-Forwarded-For.
+    trusted_proxy_hops: int = 0
+    max_request_bytes: int = 16 * 1024
+
     log_level: str = "INFO"
 
     def resolved_database_url(self) -> str | URL:

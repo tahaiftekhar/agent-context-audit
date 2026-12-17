@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy import delete
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import ratelimit
 from app.analysis.pipeline import AnalysisResult, Limits, analyze
 from app.analysis.tokens import Estimator, get_estimator
 from app.analysis.types import AnalysisError, RepoSource
@@ -216,6 +217,7 @@ def main() -> None:
             with session_factory() as session:
                 queue.requeue_stale(session, settings.job_timeout_seconds * 2)
                 delete_expired_reports(session, settings.report_ttl_days)
+                ratelimit.delete_old(session)
         if not run_once(session_factory, worker_id, open_repo, estimator, limits):
             time.sleep(settings.worker_poll_seconds)
     log.info("worker %s stopped", worker_id)

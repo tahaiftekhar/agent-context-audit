@@ -11,6 +11,10 @@ x-api-environment: &api-environment
   MAX_TOTAL_BYTES: ${MAX_TOTAL_BYTES:-2097152}
   ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-5-5}
   OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6.3-astra}
+  RATE_LIMIT_REPORTS_PER_HOUR: ${RATE_LIMIT_REPORTS_PER_HOUR:-20}
+  RATE_LIMIT_SUGGESTIONS_PER_HOUR: ${RATE_LIMIT_SUGGESTIONS_PER_HOUR:-10}
+  # nginx (the web service) is the one proxy in front of the API here.
+  TRUSTED_PROXY_HOPS: 1
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 services:

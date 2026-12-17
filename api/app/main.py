@@ -9,15 +9,17 @@ import secrets
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, Path, Response
+from fastapi import Depends, FastAPI, Header, Path, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import SecretStr
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app import ratelimit
 from app.analysis.tokens import CharEstimator, TiktokenEstimator, get_estimator
 from app.config import Settings, get_settings
 from app.db import get_session
-from app.errors import AppError, install_error_handlers
+from app.errors import AppError, error_body, install_error_handlers
 from app.github.validation import InvalidRepo, parse_repo_input
 from app.jobs import queue
 from app.llm import service
@@ -55,6 +57,46 @@ ProvidersDep = Annotated[ProviderLookup, Depends(provider_lookup)]
 app = FastAPI(title="agent-context-audit", docs_url="/api/docs", openapi_url="/api/openapi.json")
 install_error_handlers(app)
 configure_logging(get_settings().log_level)
+
+
+# Middleware wraps every request. FastAPI requires it to be `async`; it is the
+# only async function in the app, and it does no blocking work itself.
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    # Every body this API accepts is tiny, so refuse large ones before reading
+    # them. A body must state its size up front.
+    if request.method in ("POST", "PUT", "PATCH"):
+        declared = request.headers.get("content-length")
+        if declared is None and "transfer-encoding" in request.headers:
+            return JSONResponse(error_body("length_required", "Send a Content-Length."), 411)
+        if declared is not None and (
+            not declared.isdigit() or int(declared) > get_settings().max_request_bytes
+        ):
+            return JSONResponse(error_body("request_too_large", "The request is too large."), 413)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if request.url.path.startswith("/api/"):
+        # Reports change while they are being built, and a proposal is private
+        # to the visitor who paid for it: no cache may keep either.
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def rate_limit(bucket: str, setting: str):
+    """Build a dependency that counts the request against one limit."""
+
+    def dependency(request: Request, session: SessionDep, settings: SettingsDep) -> None:
+        rule = ratelimit.Rule(bucket, getattr(settings, setting))
+        wait = ratelimit.check(request, session, settings, rule)
+        if wait is not None:
+            raise AppError(
+                429,
+                "rate_limited",
+                "Too many requests from your address. Try again later.",
+                headers={"Retry-After": str(wait)},
+            )
+
+    return Depends(dependency)
 
 
 def estimator_name(settings: Settings) -> str:
@@ -104,7 +146,11 @@ def readyz(session: SessionDep) -> dict:
     return {"status": "ok"}
 
 
-@app.post("/api/reports", status_code=202)
+@app.post(
+    "/api/reports",
+    status_code=202,
+    dependencies=[rate_limit("reports", "rate_limit_reports_per_hour")],
+)
 def create_report(
     body: CreateReportRequest, response: Response, session: SessionDep, settings: SettingsDep
 ) -> ReportOut:
@@ -159,7 +205,10 @@ def get_report_file(slug: Slug, file_id: int, session: SessionDep) -> FileConten
     return FileContentOut(id=file.id, path=file.path, content=file.content or "")
 
 
-@app.post("/api/reports/{slug}/suggestions")
+@app.post(
+    "/api/reports/{slug}/suggestions",
+    dependencies=[rate_limit("suggestions", "rate_limit_suggestions_per_hour")],
+)
 def create_suggestion(
     slug: Slug,
     session: SessionDep,
