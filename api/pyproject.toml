@@ -5,8 +5,10 @@ description = "API and worker for agent-context-audit"
 requires-python = ">=3.13"
 dependencies = [
     "alembic>=1.20",
+    "anthropic>=2.20",
     "fastapi>=0.168",
     "httpx>=0.29",
+    "openai>=3.68",
     "psycopg[binary]>=3.3",
     "pydantic-settings>=2.16",
     "pyyaml>=6.0",

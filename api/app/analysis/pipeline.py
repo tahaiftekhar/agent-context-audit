@@ -26,6 +26,8 @@ from app.analysis.types import (
     TreeEntry,
 )
 
+MAX_PACKAGE_DIRS = 300
+
 
 @dataclass(frozen=True)
 class Limits:
@@ -197,6 +199,9 @@ def analyze(
         "heaviest_folder": heaviest.path if heaviest else None,
         "heaviest_folder_est_tokens": heaviest.claude.est_tokens if heaviest else 0,
         "finding_count": len(found),
+        # Folders with a manifest or an instruction file. The suggestion step
+        # tells the LLM about these; capped so a huge monorepo stays small.
+        "package_dirs": sorted(findings_module.package_dirs(files, all_paths))[:MAX_PACKAGE_DIRS],
     }
     return AnalysisResult(files=ordered, folders=folders, findings=found, summary=summary)
 

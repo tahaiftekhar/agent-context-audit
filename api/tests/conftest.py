@@ -12,9 +12,10 @@ from app.analysis.tokens import CharEstimator
 from app.config import Settings, get_settings
 from app.db import get_session, make_engine
 from app.jobs import worker
-from app.main import app
+from app.main import app, provider_lookup
 from app.models import Base
 from tests.fake_github import FakeGitHub
+from tests.fake_llm import FakeLLM
 from tests.fixtures.monorepo import MONOREPO
 
 
@@ -46,7 +47,12 @@ def session_factory():
 
 
 @pytest.fixture
-def client(session_factory, settings):
+def llm() -> FakeLLM:
+    return FakeLLM()
+
+
+@pytest.fixture
+def client(session_factory, settings, llm):
     """The API with its database and settings swapped for the test ones."""
 
     def override_session():
@@ -58,6 +64,7 @@ def client(session_factory, settings):
 
     app.dependency_overrides[get_session] = override_session
     app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[provider_lookup] = lambda: llm.lookup(settings)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

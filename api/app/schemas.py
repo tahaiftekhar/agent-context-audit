@@ -60,3 +60,24 @@ class ReportOut(BaseModel):
     files: list[FileOut]
     # What this report cannot see, so the numbers are not over-trusted.
     not_counted: list[str]
+
+
+class ProposedFileOut(BaseModel):
+    path: str
+    action: str
+    content: str
+    rationale: str
+    est_tokens: int
+
+
+class SuggestionOut(BaseModel):
+    """A proposal. It is returned once and not stored."""
+
+    provider: str
+    model: str
+    estimator: str
+    summary: str
+    notes: list[str]
+    files: list[ProposedFileOut]
+    rejected: list[dict]
+    folders: list[dict]

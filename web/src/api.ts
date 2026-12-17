@@ -121,3 +121,37 @@ export function getReport(slug: string): Promise<Report> {
 export function getFileContent(slug: string, fileId: number): Promise<{ path: string; content: string }> {
   return request(`/api/reports/${encodeURIComponent(slug)}/files/${fileId}`);
 }
+
+export type ProposedFile = {
+  path: string;
+  action: "create" | "update" | "delete";
+  content: string;
+  rationale: string;
+  est_tokens: number;
+};
+
+export type Weights = { claude: number; codex: number } | null;
+
+export type Suggestion = {
+  provider: string;
+  model: string;
+  estimator: string;
+  summary: string;
+  notes: string[];
+  files: ProposedFile[];
+  rejected: { path: string; reason: string }[];
+  folders: { path: string; before: Weights; after: Weights }[];
+};
+
+export type Provider = "anthropic" | "openai";
+
+/**
+ * Ask for a split proposal. The key travels in a request header, never in the
+ * URL or the body, and this function does not keep it.
+ */
+export function createSuggestion(slug: string, provider: Provider, apiKey: string): Promise<Suggestion> {
+  return request<Suggestion>(`/api/reports/${encodeURIComponent(slug)}/suggestions`, {
+    method: "POST",
+    headers: { "X-LLM-Provider": provider, "X-LLM-Api-Key": apiKey },
+  });
+}

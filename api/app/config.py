@@ -37,6 +37,14 @@ class Settings(BaseSettings):
     report_reuse_minutes: int = 10
     report_ttl_days: int = 90
 
+    # Bring-your-own-key suggestions. The models are the server's choice; the
+    # key is the visitor's and is never a setting.
+    anthropic_model: str = "claude-opus-5-5"
+    openai_model: str = "gpt-6.3-astra"
+    llm_timeout_seconds: float = 180.0
+    llm_max_output_tokens: int = 16000
+    llm_max_input_chars: int = 300_000
+
     log_level: str = "INFO"
 
     def resolved_database_url(self) -> str | URL:

@@ -142,7 +142,7 @@ def _duplicate_sections(
     return found
 
 
-def _package_dirs(files: dict[str, InstructionFile], repo_paths: list[str]) -> set[str]:
+def package_dirs(files: dict[str, InstructionFile], repo_paths: list[str]) -> set[str]:
     """Folders that look like packages: they have a manifest or their own instruction file."""
     dirs = {f.scope_dir for f in files.values() if f.scope_dir}
     for path in repo_paths:
@@ -156,7 +156,7 @@ def _package_specific_in_root(
     files: dict[str, InstructionFile], repo_paths: list[str]
 ) -> list[Finding]:
     """Heuristic: a root section that only talks about paths in one package."""
-    packages = sorted(_package_dirs(files, repo_paths), key=len, reverse=True)
+    packages = sorted(package_dirs(files, repo_paths), key=len, reverse=True)
     if not packages:
         return []
     # Longest package name first, so `packages/api/src` counts for `packages/api`

@@ -3,6 +3,7 @@ import { ApiError, getReport, type Report } from "../api";
 import { FileList } from "../components/FileList";
 import { Findings } from "../components/Findings";
 import { FolderTable } from "../components/FolderTable";
+import { SuggestionPanel } from "../components/SuggestionPanel";
 import { folderName, number, tokens } from "../format";
 
 const POLL_MS = 1500;
@@ -134,6 +135,11 @@ export function ReportPage({ slug }: { slug: string }) {
           <section>
             <h2>Files</h2>
             <FileList slug={report.slug} files={report.files} />
+          </section>
+
+          <section>
+            <h2>Propose a split</h2>
+            <SuggestionPanel slug={report.slug} />
           </section>
         </>
       )}

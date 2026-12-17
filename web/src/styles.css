@@ -10,6 +10,7 @@
   --high: #b3261e;
   --warning: #9a6700;
   --info: #3b6ea8;
+  --good: #2e7d4f;
   color-scheme: light dark;
 }
 
@@ -26,6 +27,7 @@
     --high: #f2867f;
     --warning: #e0b050;
     --info: #86b4e6;
+    --good: #7fcf9a;
   }
 }
 
@@ -478,4 +480,85 @@ tr.detail td {
   .repo-form {
     flex-direction: column;
   }
+}
+
+.key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 16px 0 8px;
+}
+
+.key-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.key-form .grow {
+  flex: 1;
+  min-width: 220px;
+}
+
+.key-form input,
+.key-form select {
+  padding: 11px 12px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.suggestion {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.suggestion h3 {
+  margin: 12px 0 0;
+  font-size: 15px;
+}
+
+.proposed summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.proposed pre {
+  margin: 0;
+  max-height: 420px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--code-bg);
+  padding: 12px;
+  border-radius: 6px;
+}
+
+.action {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--info);
+}
+
+.action.create {
+  color: var(--good);
+}
+
+.action.delete {
+  color: var(--high);
+}
+
+.good {
+  color: var(--good);
 }

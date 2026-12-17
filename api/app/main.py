@@ -9,19 +9,28 @@ import secrets
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Path, Response
+from fastapi import Depends, FastAPI, Header, Path, Response
+from pydantic import SecretStr
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.analysis.tokens import CharEstimator, TiktokenEstimator
+from app.analysis.tokens import CharEstimator, TiktokenEstimator, get_estimator
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.errors import AppError, install_error_handlers
 from app.github.validation import InvalidRepo, parse_repo_input
 from app.jobs import queue
+from app.llm import service
+from app.llm.providers import LLMError, ProviderLookup, get_provider_lookup
 from app.logging_setup import configure_logging
 from app.models import Report, ReportFile, utcnow
-from app.schemas import CreateReportRequest, FileContentOut, FileOut, ReportOut
+from app.schemas import (
+    CreateReportRequest,
+    FileContentOut,
+    FileOut,
+    ReportOut,
+    SuggestionOut,
+)
 
 NOT_COUNTED = [
     "Your personal files, such as ~/.claude/CLAUDE.md, user-level rules, and ~/.codex/AGENTS.md.",
@@ -35,6 +44,13 @@ NOT_COUNTED = [
 SessionDep = Annotated[Session, Depends(get_session)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 Slug = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{8,32}$")]
+
+
+def provider_lookup(settings: SettingsDep) -> ProviderLookup:
+    return get_provider_lookup(settings)
+
+
+ProvidersDep = Annotated[ProviderLookup, Depends(provider_lookup)]
 
 app = FastAPI(title="agent-context-audit", docs_url="/api/docs", openapi_url="/api/openapi.json")
 install_error_handlers(app)
@@ -141,3 +157,41 @@ def get_report_file(slug: Slug, file_id: int, session: SessionDep) -> FileConten
     if file is None or file.report_id != report.id:
         raise AppError(404, "file_not_found", "No such file in this report.")
     return FileContentOut(id=file.id, path=file.path, content=file.content or "")
+
+
+@app.post("/api/reports/{slug}/suggestions")
+def create_suggestion(
+    slug: Slug,
+    session: SessionDep,
+    settings: SettingsDep,
+    providers: ProvidersDep,
+    provider_name: Annotated[str, Header(alias="X-LLM-Provider", max_length=20)],
+    # SecretStr shows as '**********' if it is ever printed or logged by
+    # accident. The real value is only read at the one place that needs it.
+    api_key: Annotated[SecretStr, Header(alias="X-LLM-Api-Key", min_length=20, max_length=300)],
+) -> SuggestionOut:
+    """Ask an LLM for a split proposal, with the visitor's own key.
+
+    The key arrives in a header, is passed to the provider for this one call,
+    and is gone when the function returns. Nothing here stores or logs it, and
+    the proposal itself is returned without being saved.
+    """
+    provider = providers(provider_name.lower())
+    if provider is None:
+        raise AppError(400, "unknown_provider", "Provider must be 'anthropic' or 'openai'.")
+    report = load_report(session, slug)
+    if report.status != "succeeded":
+        raise AppError(409, "report_not_ready", "This report has not finished.")
+    if not report.files:
+        raise AppError(400, "nothing_to_split", "This report has no instruction files.")
+    try:
+        result = service.suggest(
+            report,
+            provider,
+            api_key.get_secret_value(),
+            settings,
+            get_estimator(settings.token_estimator),
+        )
+    except LLMError as error:
+        raise AppError(error.status, error.code, error.message) from None
+    return SuggestionOut(**result)
