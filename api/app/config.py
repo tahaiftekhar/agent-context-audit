@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 180.0
     llm_max_output_tokens: int = 16000
     llm_max_input_chars: int = 300_000
+    llm_keepalive_seconds: float = 10.0
 
     # Per-IP limits per hour. 0 turns a limit off.
     rate_limit_reports_per_hour: int = 20

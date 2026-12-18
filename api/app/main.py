@@ -5,12 +5,16 @@ ordinary blocking code (a database query) is fine here and nothing needs
 `async`/`await`.
 """
 
+import json
 import secrets
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import timedelta
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, Path, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import SecretStr
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -207,6 +211,7 @@ def get_report_file(slug: Slug, file_id: int, session: SessionDep) -> FileConten
 
 @app.post(
     "/api/reports/{slug}/suggestions",
+    response_model=SuggestionOut,
     dependencies=[rate_limit("suggestions", "rate_limit_suggestions_per_hour")],
 )
 def create_suggestion(
@@ -218,7 +223,7 @@ def create_suggestion(
     # SecretStr shows as '**********' if it is ever printed or logged by
     # accident. The real value is only read at the one place that needs it.
     api_key: Annotated[SecretStr, Header(alias="X-LLM-Api-Key", min_length=20, max_length=300)],
-) -> SuggestionOut:
+) -> StreamingResponse:
     """Ask an LLM for a split proposal, with the visitor's own key.
 
     The key arrives in a header, is passed to the provider for this one call,
@@ -233,14 +238,44 @@ def create_suggestion(
         raise AppError(409, "report_not_ready", "This report has not finished.")
     if not report.files:
         raise AppError(400, "nothing_to_split", "This report has no instruction files.")
-    try:
-        result = service.suggest(
-            report,
-            provider,
-            api_key.get_secret_value(),
-            settings,
-            get_estimator(settings.token_estimator),
-        )
-    except LLMError as error:
-        raise AppError(error.status, error.code, error.message) from None
-    return SuggestionOut(**result)
+    key = api_key.get_secret_value()
+    estimator = get_estimator(settings.token_estimator)
+
+    def answer() -> dict:
+        try:
+            result = service.suggest(report, provider, key, settings, estimator)
+        except LLMError as error:
+            return error_body(error.code, error.message)
+        return SuggestionOut(**result).model_dump()
+
+    # From here on the status is 200 whatever happens: see `keep_alive`.
+    return StreamingResponse(
+        keep_alive(answer, settings.llm_keepalive_seconds), media_type="application/json"
+    )
+
+
+def keep_alive(work: Callable[[], dict], interval: float) -> Iterator[bytes]:
+    """Run `work` and stream its JSON result, sending a space every few seconds first.
+
+    An LLM call can take minutes. The proxies in front of the API (CloudFront,
+    the load balancer) drop a connection that stays silent for about 30 seconds,
+    so the response starts at once and stays busy. JSON allows spaces before the
+    value, so the browser still reads one ordinary JSON document.
+
+    The price: the status line is sent before the result is known, so a failed
+    call is a 200 whose body is {"error": {...}}. The web client checks for it.
+    """
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(work)
+        while True:
+            try:
+                result = future.result(timeout=interval)
+                break
+            except FutureTimeout:
+                yield b" "
+            except Exception:
+                # `work` handles its own errors, so this is a bug. The exception
+                # is not logged or passed on: it could carry the visitor's key.
+                result = error_body("internal_error", "Something went wrong.")
+                break
+    yield json.dumps(result).encode()

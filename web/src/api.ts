@@ -95,7 +95,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(0, "network_error", "Could not reach the server.");
   }
   const body = await response.json().catch(() => null);
-  if (!response.ok) {
+  // The suggestion endpoint starts its response before the result is known, so
+  // it can report a failure in the body of a 200. Treat that as an error too.
+  if (!response.ok || body?.error) {
     const error = body?.error;
     throw new ApiError(
       response.status,

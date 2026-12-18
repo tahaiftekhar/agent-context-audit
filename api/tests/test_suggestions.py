@@ -104,8 +104,9 @@ def test_visitor_key_is_never_stored_logged_or_returned(
 
     response = suggest(client, slug, provider=provider)
 
-    expected = {"success": 200, "rejected_key": 400, "crash": 502}[outcome]
-    assert response.status_code == expected
+    expected = {"success": None, "rejected_key": "llm_auth_failed", "crash": "llm_error"}[outcome]
+    assert response.status_code == 200
+    assert response.json().get("error", {}).get("code") == expected
     if outcome != "crash":
         # Not a vacuous test: the provider really did receive the key.
         assert any(SENTINEL_KEY in r.headers["authorization"] for r in llm.requests)
@@ -147,15 +148,27 @@ def test_provider_failures_become_clear_errors(client, run_worker, llm, change, 
     for name, value in change.items():
         setattr(llm, name, value)
     response = suggest(client, make_report(client, run_worker), provider=provider)
-    assert response.json()["error"]["code"] == code
-    assert response.status_code >= 400
+    # The response has already started when the provider answers, so the
+    # failure is reported in the body of a 200.
+    assert response.status_code == 200
+    assert response.json() == {
+        "error": {"code": code, "message": response.json()["error"]["message"]}
+    }
 
 
 def test_oversized_report_is_refused_before_calling_the_provider(client, run_worker, llm, settings):
     settings.llm_max_input_chars = 100
     response = suggest(client, make_report(client, run_worker))
-    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "too_large_for_llm"
     assert llm.requests == []
+
+
+def test_slow_answer_is_preceded_by_keep_alive_bytes(client, run_worker, llm, settings):
+    settings.llm_keepalive_seconds = 0.01
+    llm.delay_seconds = 0.1
+    response = suggest(client, make_report(client, run_worker))
+    assert response.text.startswith("   ")  # spaces sent while waiting
+    assert response.json()["files"]  # and still one valid JSON document
 
 
 def test_unsafe_paths_in_a_proposal_are_rejected(client, run_worker, llm):

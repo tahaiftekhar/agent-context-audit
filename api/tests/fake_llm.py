@@ -5,6 +5,7 @@ exercises the same code path as production without leaving the process.
 """
 
 import json
+import time
 from dataclasses import dataclass, field
 
 import httpx2
@@ -40,10 +41,12 @@ class FakeLLM:
     stop_reason: str = "end_turn"  # Anthropic
     openai_status: str = "completed"
     refusal: bool = False
+    delay_seconds: float = 0.0
     requests: list[httpx2.Request] = field(default_factory=list)
 
     def _handle(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
+        time.sleep(self.delay_seconds)
         if self.status != 200:
             body = {"type": "error", "error": {"type": "error", "message": self.error_message}}
             return httpx2.Response(self.status, json=body)

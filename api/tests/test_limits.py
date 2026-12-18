@@ -72,7 +72,7 @@ def test_suggestions_have_their_own_limit(client, run_worker, settings, llm):
     slug = client.post("/api/reports", json={"repo": "acme/shop"}).json()["slug"]
     run_worker()
     headers = {"X-LLM-Provider": "anthropic", "X-LLM-Api-Key": "k" * 40}
-    assert client.post(f"/api/reports/{slug}/suggestions", headers=headers).status_code == 200
+    assert "files" in client.post(f"/api/reports/{slug}/suggestions", headers=headers).json()
     assert client.post(f"/api/reports/{slug}/suggestions", headers=headers).status_code == 429
     assert len(llm.requests) == 1  # the second call never reached the provider
     assert client.get(f"/api/reports/{slug}").status_code == 200  # reading is not limited
