@@ -33,3 +33,6 @@ crash.log
 .DS_Store
 .idea/
 .vscode/
+
+# A saved `terraform plan` is a snapshot; regenerate it instead of committing it
+infra/plan-*.txt

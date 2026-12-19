@@ -79,3 +79,17 @@ jobs:
       # Build only. Nothing is pushed to a registry from CI.
       - run: docker build -t agent-context-audit-api ./api
       - run: docker build -t agent-context-audit-web ./web
+
+  infra:
+    name: Terraform (fmt, validate)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform fmt -check -recursive
+      # No backend and no credentials: this only checks that the files are valid.
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
