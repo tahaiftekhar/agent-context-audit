@@ -200,8 +200,11 @@ def analyze(
         "heaviest_folder_est_tokens": heaviest.claude.est_tokens if heaviest else 0,
         "finding_count": len(found),
         # Folders with a manifest or an instruction file. The suggestion step
-        # tells the LLM about these; capped so a huge monorepo stays small.
-        "package_dirs": sorted(findings_module.package_dirs(files, all_paths))[:MAX_PACKAGE_DIRS],
+        # tells the LLM about these. Capped so a huge monorepo stays small;
+        # folders nearest the root are kept first.
+        "package_dirs": sorted(
+            findings_module.package_dirs(files, all_paths), key=lambda d: (d.count("/"), d)
+        )[:MAX_PACKAGE_DIRS],
     }
     return AnalysisResult(files=ordered, folders=folders, findings=found, summary=summary)
 

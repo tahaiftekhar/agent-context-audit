@@ -1,7 +1,8 @@
 # Plan
 
-Status: Phase 0 (plan). Nothing is built yet. This file is the agreement on
-what gets built and in what order; it is updated at the end of each phase.
+Status: Phases 0 to 5 are built (section 9). Nothing has been deployed. This
+file holds the verified loading rules, the data model, and the decisions taken;
+update it when any of them change.
 
 ## 1. What the app does
 
@@ -114,14 +115,15 @@ What was verified:
   (`TIKTOKEN_CACHE_DIR`). It is not a Claude tokenizer and undercounts Claude.
   Sources: <https://github.com/openai/tiktoken> README and `tiktoken/load.py`.
 
-Proposal: store exact facts for every file (bytes, characters, lines) and one
-estimate, `est_tokens`, computed offline. The estimator name is stored with the
-report and shown next to every number, for example "about 1,240 tokens
-(estimate, o200k_base)". See open question 1 for the choice of estimator.
+What the app does: it stores exact facts for every file (bytes, characters,
+lines) and one estimate, `est_tokens`, computed offline with `tiktoken` and
+`o200k_base`. The encoding file is baked into the Docker image, so nothing is
+downloaded at run time. The estimator name is stored with the report and shown
+on the report page, and every token number is displayed with a `~`.
 
 ## 4. Data model
 
-Three tables in Phase 1. A fourth arrives in Phase 3.
+Four tables.
 
 ### `reports`
 
@@ -130,6 +132,7 @@ Three tables in Phase 1. A fourth arrives in Phase 3.
 | `id` | uuid, primary key | Internal. |
 | `slug` | text, unique | Random, URL safe, about 12 characters. The share link is `/r/{slug}`. |
 | `owner`, `repo` | text | Validated before anything is stored. |
+| `repo_key` | text | `owner/repo` in lower case, to find a recent report for the same repository. |
 | `ref` | text | Branch that was analysed (the default branch in Phase 1). |
 | `commit_sha` | text, null | The exact commit, so a report can be reproduced. |
 | `status` | text | `queued`, `running`, `succeeded`, `failed`. |
@@ -151,10 +154,12 @@ One row per instruction file found, including imported files.
 | `kind` | text | `claude_md`, `claude_local_md`, `agents_md`, `agents_override_md`, `rule`, `import`. |
 | `blob_sha` | text | Git blob id from the tree listing. |
 | `size_bytes`, `char_count`, `line_count` | int | Exact. |
-| `est_tokens` | int | Estimate, after the stripping in section 2.3. |
+| `est_tokens` | int | Estimate for the file as written. |
+| `effective_chars`, `effective_est_tokens` | int | The same after the stripping in section 2.3: what an agent actually loads. |
+| `symlink_target` | text, null | Set when the path is a symlink to another file in the repository. |
 | `rule_paths` | jsonb, null | Globs from a rule's `paths` frontmatter. |
 | `imports` | jsonb | One entry per `@` import: raw text, resolved path, and `ok`, `missing`, `external`, `too_deep`, or `too_large`. |
-| `content` | text, null | Capped. See open question 2. |
+| `content` | text, null | The file's text, within the size caps. Used by the report page and the suggestion step. |
 
 ### `jobs`
 
@@ -189,10 +194,12 @@ job. A job that stays `running` past a timeout is put back in the queue.
 A visitor's LLM key never appears in `jobs`. The suggestion step is a direct
 request (section 5) so that the key is never written anywhere.
 
-### `rate_limit_hits` (Phase 3)
+### `rate_limit_hits`
 
-Fixed-window counters per client and endpoint. The client is stored as a keyed
-hash of the IP address, not the address itself.
+Fixed-window counters: one row per `(bucket, subject, window_start)` with a
+`count`. `subject` is a keyed hash (HMAC-SHA256) of the visitor's IP address,
+or of its /64 block for IPv6, so the table never holds an address. Rows are
+deleted two hours after their window.
 
 ## 5. API endpoints
 
@@ -205,11 +212,21 @@ JSON over HTTP. Errors share one shape: `{"error": {"code": "...", "message": ".
 | `POST /api/reports` | 1 | Body `{"repo": "owner/name"}` (a `https://github.com/owner/name` URL is also accepted). Validates, creates a report and a job, returns `202` with the slug. |
 | `GET /api/reports/{slug}` | 1 | Status while running. When done: summary, per-folder weights, findings, file list (no file bodies). |
 | `GET /api/reports/{slug}/files/{id}` | 1 | One file's stored text, for the report page. |
-| `POST /api/reports/{slug}/suggestions` | 2 | Headers `X-LLM-Provider` (`anthropic` or `openai`) and `X-LLM-Api-Key`. Returns the validated proposal. The key is used for this call only. |
+| `POST /api/reports/{slug}/suggestions` | 2 | Headers `X-LLM-Provider` (`anthropic` or `openai`) and `X-LLM-Api-Key`. Returns the checked proposal. The key is used for this call only, and the proposal is not stored. |
 
-Status codes: `400` invalid repository input, `404` unknown slug or repository,
-`422` over a cap, `429` rate limited (with `Retry-After`), `502` GitHub or
-provider failure.
+Status codes: `400` invalid repository input or unknown provider, `404` unknown
+slug, `409` report not finished, `413` request body too large, `422` malformed
+request, `429` rate limited (with `Retry-After`). A repository that cannot be
+analysed is not an HTTP error: the report itself ends as `failed` with a code
+and a message.
+
+The suggestion endpoint is the one exception to "errors have an error status".
+An LLM call can take minutes, and CloudFront drops an origin that is silent for
+30 seconds (its default response timeout, checked 2026-12-13). So the endpoint
+starts a `200` response at once, sends a space every 10 seconds, then the JSON.
+A provider failure after that point is `{"error": {...}}` in the body of the
+`200`. Checks that happen before the call (rate limit, headers, report state)
+still return their normal status codes.
 
 ### Input rules
 
@@ -233,9 +250,13 @@ Verified at <https://docs.github.com/en/rest/git/trees> and
   with a clear message.
 - Unauthenticated requests are limited to 60 per hour per IP. With a token,
   5,000 per hour. The optional `GITHUB_TOKEN` comes from the environment only.
-- File bodies: to confirm in Phase 1 whether to fetch through the blobs API
-  (counts against the limit above) or from `raw.githubusercontent.com` pinned
-  to the commit.
+- Three API calls per report: repository metadata, the head commit of the
+  default branch, and the recursive tree.
+- File bodies come from `raw.githubusercontent.com`, pinned to the commit SHA,
+  so they do not use the API quota. Symlinks are the exception: their target
+  path is read through the blobs API.
+- Redirects are never followed, and the server token is sent to the API host
+  only.
 
 ### Caps (defaults, set by environment variables)
 
@@ -246,7 +267,12 @@ Verified at <https://docs.github.com/en/rest/git/trees> and
 | Bytes fetched per report | 2 MiB |
 | Import depth | 4 hops (same as Claude Code) |
 | GitHub request timeout | 10 s |
-| Job timeout | 60 s |
+| Job timeout | 120 s |
+| Request body | 16 KiB |
+| Report requests per IP | 20 per hour |
+| Suggestion requests per IP | 10 per hour |
+| Instruction text sent to an LLM | 300,000 characters |
+| LLM output | 16,000 tokens |
 
 ## 6. Findings (free, no key)
 
@@ -259,51 +285,67 @@ cites the rule behind it.
 | `codex_cap_exceeded` | A folder's `AGENTS.md` chain passes 32 KiB. |
 | `duplicate_section` | The same section (heading and body, whitespace and case normalised, at least 200 characters) appears more than once across the files a folder loads. |
 | `package_specific_in_root` | A section of the root file refers to paths in exactly one package folder. Heuristic, labelled as such. A package folder is one with its own instruction file or a manifest (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`). |
-| `agents_md_shadowed` | An `AGENTS.md` exists but Claude Code skips it by default because a `CLAUDE.md` on the path does not import it. |
-| `broken_import`, `external_import`, `import_too_deep` | From import expansion. |
+| `agents_md_shadowed` | An `AGENTS.md` exists but Claude Code skips it in some folder, because a `CLAUDE.md` there or above takes priority and none of the loaded files imports it. |
+| `broken_import`, `external_import`, `import_too_deep`, `import_skipped` | From import expansion. |
+| `file_skipped` | An instruction file was over a size cap or not text, and was left out. |
 
-## 7. Bring your own key (Phase 2)
+## 7. Bring your own key
 
-A thin adapter: one small interface, one class per provider, and a fake for
-tests.
+A thin adapter in `api/app/llm/`: one small interface and one class per
+provider.
 
 ```python
 class Provider(Protocol):
-    def propose_split(self, api_key: str, model: str, prompt: SplitPrompt) -> SplitProposal: ...
+    name: str
+    model: str
+    def propose(self, api_key: str, system: str, prompt: str) -> SplitProposal: ...
 ```
 
-`SplitProposal` is a Pydantic model: a list of proposed files, each with a
-target path, the text to put there, and the sections it was moved from. The
-server validates it and also checks that every target path stays inside the
-repository tree before showing it.
+`SplitProposal` is a Pydantic model: a summary, notes, and a list of files, each
+with a path, an action (`create`, `update`, `delete`), the complete new content,
+and a rationale. Both providers constrain the model's output to that schema.
+After the answer arrives, `llm/checks.py` rejects any file whose path leaves
+the repository or does not name an instruction file, and `llm/service.py`
+re-runs the loading rules on the proposed files to show the estimate per
+folder before and after. The app never writes to a repository.
 
-What was verified about the SDKs:
+What was verified about the SDKs (2026-12-13, against the docs and the
+installed packages, `anthropic` 2.20.0 and `openai` 3.68.0):
 
 | | Anthropic | OpenAI |
 | --- | --- | --- |
-| Package (PyPI, 2026-12-13) | `anthropic` 2.20.0, Python 3.10+ | `openai` 3.68.0, Python 3.10+ |
-| Client with a per-call key | `anthropic.Anthropic(api_key=...)` | `OpenAI(api_key=...)` |
-| Structured output | `client.messages.parse(..., output_format=Model)`, read `response.parsed_output` | `client.responses.parse(..., text_format=Model)`, read `response.output_parsed` |
-| Must check | `response.stop_reason` (`refusal`, `max_tokens`) before reading the result | `output_parsed` is `None` when nothing parsed |
-| Schema limits | Objects closed (`additionalProperties: false`), no recursive schemas, nested values must be models not `dict` | Not yet verified (the platform docs page could not be read); to check before Phase 2 code |
-| Errors | `AuthenticationError`, `PermissionDeniedError`, `RateLimitError`, `APIStatusError`, `APIConnectionError` | `AuthenticationError`, `RateLimitError`, `APIStatusError`, `APIConnectionError`, `APITimeoutError` |
-| Defaults | 2 retries, 10 minute timeout | 2 retries, 10 minute timeout |
+| Client with a per-call key | `anthropic.Anthropic(api_key=...)` | `openai.OpenAI(api_key=...)` |
+| Structured output | `client.beta.messages.parse(..., output_format=Model)`, read `response.parsed_output` | `client.responses.parse(..., text_format=Model)`, read `response.output_parsed` |
+| Must check | `response.stop_reason` (`refusal`, `max_tokens`) | `response.status == "incomplete"`, and a content part of type `refusal` |
+| Refusals | `betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"` lets the API retry a declined request on another model | none |
+| Schema limits | Closed objects, no recursion, no length or range constraints | All fields required, closed objects, at most 10 levels of nesting |
+| Other | Thinking is left at the model's default (adaptive) | `store=False`, `max_output_tokens` |
+| Errors | Same class names in both SDKs: `AuthenticationError`, `PermissionDeniedError`, `NotFoundError`, `RateLimitError`, `BadRequestError`, `APITimeoutError`, `APIConnectionError`, `APIStatusError` | |
+| Default model | `claude-opus-5-5` (`ANTHROPIC_MODEL`) | `gpt-6.3-astra`, the model in OpenAI's structured outputs guide (`OPENAI_MODEL`) |
 
 Sources: <https://platform.claude.com/docs/en/build-with-claude/structured-outputs>,
-the `openai-python` README and `helpers.md` on GitHub.
+<https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback>,
+<https://developers.openai.com/api/docs/guides/structured-outputs>, and the
+`openai-python` README.
+
+Not verified with a live call: no real API key was used while building this.
+The provider code is tested through the real SDKs with a fake HTTP transport.
 
 Key handling:
 
 - The key arrives in a request header, is passed to the SDK client for one
   call, and goes out of scope. It is not written to the database, a job, a log
   line, an error message, or a response.
-- A test sends a sentinel key through the endpoint with a fake provider, then
-  asserts the sentinel is absent from every log record, every database row,
-  and the response body.
-- Phase 3 adds log redaction for the header as a second line of defence.
-
-The suggestion call is synchronous and can take a while, so the load balancer
-timeout is raised for this path in Phase 4.
+- A provider's own error text is never passed on. Some providers repeat part
+  of the key in it.
+- A test sends a sentinel key through the endpoint and both real SDKs, with
+  every logger at DEBUG, then asserts the sentinel is absent from every log
+  record, every database row, and the response. It covers a successful call, a
+  rejected key, and an unexpected crash.
+- `app/redaction.py` is a second line of defence: while a key is in use, any
+  log record that contains it is rewritten before a handler sees it.
+- The prompt marks repository content as data, not instructions. Whatever the
+  model returns is schema-checked, path-checked, and displayed as plain text.
 
 ## 8. Stack and layout
 
@@ -329,53 +371,51 @@ Choices inside the agreed stack:
 - The web app is static files. In production CloudFront serves them and
   forwards `/api/*` to the API, so the browser sees one origin.
 
-Tests use recorded fixtures: a fake GitHub transport that serves files from
-`api/tests/fixtures/`, and a fake LLM provider. No test touches the network.
+Tests use fixtures: a fake GitHub transport that serves a repository held in a
+Python dict (`api/tests/fixtures/`), and a fake LLM transport under the real
+SDKs. The fixture is a dict and not files on disk, so an agent working in this
+repository does not load the fixture's `CLAUDE.md` as instructions. No test
+touches the network. The tests run on in-memory SQLite by default and on
+Postgres in CI.
 
-This repository also carries its own instruction files: a root `CLAUDE.md` now,
-and `api/CLAUDE.md`, `web/CLAUDE.md`, `infra/CLAUDE.md` added with each
-package. They stay small so the project can serve as its own demo input.
+This repository also carries its own instruction files: a root `CLAUDE.md`,
+and `api/CLAUDE.md`, `web/CLAUDE.md`, `infra/CLAUDE.md`. They stay small so the project can serve as its own demo input.
 
 ## 9. Phases
 
-| Phase | Result | Stops for review |
+| Phase | Result | Status |
 | --- | --- | --- |
-| 0 | This plan. | Yes |
-| 1 | `docker compose up` analyses a repository and shows the report page, with tests. | Yes |
-| 2 | The bring-your-own-key suggestion step. | Yes |
-| 3 | Rate limits, input caps, log redaction, CI. | |
-| 4 | Terraform. `terraform plan` and a monthly cost estimate are shown; nothing is applied. | Yes |
-| 5 | README, LICENSE (MIT), screenshots, and a proposal for creating the repository and the first push. | Yes |
+| 0 | This plan. | Done |
+| 1 | `docker compose up` analyses a repository and shows the report page, with tests. | Done |
+| 2 | The bring-your-own-key suggestion step. | Done, not yet tried with a real key |
+| 3 | Rate limits, input caps, log redaction, CI. | Done, CI not yet run on GitHub |
+| 4 | Terraform, with an offline `terraform plan` and a monthly cost estimate (`infra/README.md`). | Written, nothing applied |
+| 5 | README, LICENSE (MIT), screenshots. | Done |
 
 Nothing is pushed, deployed, or created on any paid service without the
 maintainer's explicit approval.
 
-## 10. Open questions
+## 10. Decisions
 
-Each has a recommendation, so "go with the recommendations" is a valid answer.
+The open questions from the first version of this plan, and what was chosen.
 
-1. **Token estimator without a key.** (a) `tiktoken` with `o200k_base`, with the
-   encoding file baked into the image so nothing is downloaded at run time, or
-   (b) a characters-divided-by-four rule with no dependency. Recommended: (a).
-   It is a real tokenizer for one model family and a labelled approximation
-   for the others.
-2. **Store file text?** Keep each instruction file's text in `report_files`
-   (capped) so the report page and the suggestion step do not call GitHub
-   again, or store only metadata and fetch again by commit. Recommended:
-   store, within the caps.
-3. **How long do reports live?** Forever, or deleted after a period.
-   Recommended: 90 days, then deleted by the worker.
-4. **Is an LLM proposal saved?** Shown only to the visitor who asked, or saved
-   with the report and visible through the share link. Recommended: not saved
-   in the first version.
-5. **Which agents.** Recommended: the two profiles in section 2.3 (Claude Code
-   and Codex-style `AGENTS.md`). Others later.
-6. **Sync or async Python.** Recommended: sync, as described in section 8.
-7. **Branch.** Default branch only, or let the visitor name a branch or tag.
-   Recommended: default branch only in Phase 1.
-8. **Default models for suggestions.** The visitor picks from a short list.
-   Recommended defaults: `claude-opus-5-5` for Anthropic, and for OpenAI the
-   model its SDK README uses in examples at the time Phase 2 is built.
-9. **AWS shape (decided in Phase 4).** Recommended: ECS on Fargate for the API
-   and worker, one small RDS instance, S3 and CloudFront for the web app. The
-   region and whether there is a custom domain are yours to choose.
+1. **Token estimator without a key.** `tiktoken` with `o200k_base`, baked into
+   the image. It is a real tokenizer for one model family and a labelled
+   approximation for the others.
+2. **File text is stored** in `report_files.content`, within the caps, so the
+   report page and the suggestion step do not call GitHub again.
+3. **Reports are deleted after 90 days** by the worker.
+4. **A proposal is not saved.** It is returned to the visitor who asked and
+   kept nowhere.
+5. **Two agents:** Claude Code and Codex-style `AGENTS.md`.
+6. **Synchronous Python**, with one exception: a small `async` middleware,
+   because FastAPI requires middleware to be async.
+7. **Default branch only.**
+8. **Models for suggestions** are the server's choice, one per provider, set
+   by `ANTHROPIC_MODEL` and `OPENAI_MODEL`.
+9. **AWS shape:** ECS on Fargate, one small RDS instance, S3 and CloudFront,
+   an internal load balancer behind a CloudFront VPC origin, `us-east-1`, no
+   custom domain. See `infra/README.md`.
+
+Ideas left out on purpose: choosing a branch, more agents, saving proposals
+behind the share link, exact token counts with the visitor's key, and a WAF.
